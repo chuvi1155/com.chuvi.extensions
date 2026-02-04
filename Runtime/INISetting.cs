@@ -5,10 +5,22 @@ using System.Globalization;
 using System.IO;
 using System.Threading;
 using UnityEngine;
+using static UserINISetting;
 
 public class INISetting
 {
     private static UserINISetting instance;
+    public static event UserINISettingChange OnChange
+    {
+        add
+        {
+            instance.OnChange += value;
+        }
+        remove
+        {
+            instance.OnChange -= value;
+        }
+    }
     public static Dictionary<UserINISetting.GroupValue, UserINISetting.INI_Values> Data => instance.Data;
     public static string FileName { get { return instance.FileName; } }
 
@@ -111,12 +123,16 @@ public class INISetting
 
 public class UserINISetting
 #if CHUVI_EXTENSIONS
-        : ISettings
+        : ISettings, IDisposable
+#else
+        : IDisposable
 #endif
 {
     private Dictionary<GroupValue, INI_Values> groups = new Dictionary<GroupValue, INI_Values>();
     private string defaultGroup = "Default";
+    public delegate void UserINISettingChange(UserINISetting ini, string group, string key, string value, ValueType type);
 
+    public event UserINISettingChange OnChange;
     public Dictionary<GroupValue, INI_Values> Data => groups;
     public string FileName = "";
 
@@ -130,6 +146,8 @@ public class UserINISetting
     object ISettings.RawData => raw;
 #endif
 
+    FileSystemWatcher watcher;
+
 
     public UserINISetting(string filename)
     {
@@ -138,12 +156,27 @@ public class UserINISetting
         Thread.CurrentThread.CurrentUICulture = ci;
 
         FileName = filename;
-        if (!File.Exists(filename)) return;
-        groups.Clear();
 
-        string[] lines = File.ReadAllLines(filename);
+        if (!File.Exists(filename)) return;
+        var fi = new FileInfo(filename);
+        watcher = new FileSystemWatcher(fi.DirectoryName, fi.Name);
+        watcher.EnableRaisingEvents = true;
+        watcher.Changed += Watcher_Changed;
+
+        groups.Clear();
+        Init();
+    }
+
+    ~UserINISetting()
+    {
+        Dispose();
+    }
+
+    void Init()
+    {
+        string[] lines = File.ReadAllLines(FileName);
 #if CHUVI_EXTENSIONS
-        raw = string.Join("\n", lines); 
+        raw = string.Join("\n", lines);
 #endif
 
         GroupValue curent_group_key = defaultGroup;
@@ -174,15 +207,35 @@ public class UserINISetting
             isComment |= curent_group_key.Type == ValueType.Comments;
             string[] ab = lines[i].Split(new char[] { '=' }, StringSplitOptions.RemoveEmptyEntries);
             string _key = ab[0].Trim().Replace("&equal;", "=");
-            ValueResult vr = null;
+            string value = "";
+            ValueType type = isComment ? ValueType.Comments : ValueType.Value;
+
             if (ab.Length == 2)
-                vr = new ValueResult(ab[1].Trim().Replace("&equal;", "="), isComment ? ValueType.Comments : ValueType.Value);
+                value = ab[1].Trim().Replace("&equal;", "=");
             else if (ab.Length > 2)
-                vr = new ValueResult(string.Join("=", ab, 1, ab.Length - 1), isComment ? ValueType.Comments : ValueType.Value);
-            else vr = new ValueResult("", isComment ? ValueType.Comments : ValueType.Value);
-            if (!groups.ContainsKey(curent_group_key))
-                groups.Add(curent_group_key, new INI_Values());
-            groups[curent_group_key][_key] = vr;
+                value = string.Join("=", ab, 1, ab.Length - 1);
+
+            if (groups.ContainsKey(curent_group_key) && groups[curent_group_key].ContainsKey(_key))
+            {
+                groups[curent_group_key][_key].SetValue(value, type);
+                OnChange?.Invoke(this, curent_group_key, _key, value, type);
+            }
+            else
+            {
+                ValueResult vr = new ValueResult(value, type);
+
+                if (!groups.ContainsKey(curent_group_key))
+                    groups.Add(curent_group_key, new INI_Values());
+                groups[curent_group_key][_key] = vr;
+            }
+        }
+    }
+    
+    private void Watcher_Changed(object sender, FileSystemEventArgs e)
+    {
+        if(e.ChangeType == WatcherChangeTypes.Changed)
+        {
+            Init();
         }
     }
 
@@ -393,6 +446,13 @@ public class UserINISetting
         raw = line;
 #endif
         File.WriteAllText(fileName, line, System.Text.Encoding.UTF8);
+
+        if(watcher == null)
+        {
+            watcher = new FileSystemWatcher(fileName);
+            watcher.EnableRaisingEvents = true;
+            watcher.Changed += Watcher_Changed;
+        }
     }
 
     public void ClearAll()
@@ -650,6 +710,12 @@ public class UserINISetting
         {
             return value;
         }
+
+        internal void SetValue(string _value, ValueType type)
+        {
+            Type = type;
+            value = _value.Replace("\n", "\\n");
+        }
     }
 
 #if CHUVI_EXTENSIONS
@@ -702,4 +768,14 @@ public class UserINISetting
         }
     }
 #endif
+
+    public void Dispose()
+    {
+        if (watcher != null)
+        {
+            watcher.Changed -= Watcher_Changed;
+            watcher.Dispose();
+            watcher = null;
+        }
+    }
 }
