@@ -373,7 +373,10 @@ public class GitExtension : EditorWindow
                 }
                 process.WaitForExit(); // даём асинхронным обработчикам дочитать буферы
                 exitCode = process.ExitCode;
-                return (stdOutBuilder.ToString() + stdErrBuilder.ToString()).Trim();
+                // Trim() без аргументов здесь нельзя: запись " M путь" начинается с пробела,
+                // и его срезание ломает разбор -z (файл исчезает из списка).
+                // Убираем только переносы строк, добавленные AppendLine.
+                return (stdOutBuilder.ToString() + stdErrBuilder.ToString()).Trim('\r', '\n');
             }
         }
         catch (System.Exception e)
@@ -523,7 +526,9 @@ public class GitCommitWindow : EditorWindow
         if (raw == null) return;
 
         // Формат -z: записи разделены \0, пути не экранируются.
-        // Запись: "XY путь", у переименований после неё идёт исходный путь отдельным элементом.
+        // Запись: "XY путь" — отделяем статус по первым двум символам, а НЕ по Split(' '):
+        // путь может содержать пробелы (например "Детские игровые"), а у переименований
+        // после нового пути идёт исходный путь отдельной записью — её пропускаем.
         foreach (var token in raw.Split('\0'))
         {
             if (string.IsNullOrEmpty(token)) continue;
@@ -568,8 +573,10 @@ public class GitCommitWindow : EditorWindow
 
     /// <summary>Построчный Discard: откат изменений к последнему коммиту или удаление нового файла.
     /// Для отслеживаемых файлов Discard и Revert совпадают, для новых (?? и A) файл физически удаляется.
-    /// Статус A считается новым файлом, эквивалентным ?? (правка пользователя).</summary>
-    void DiscardFile(GitFile f)
+    /// Статус A считается новым файлом, эквивалентным ?? (правка пользователя).
+    /// Возвращает true при успехе; обновление списка отложено до конца OnGUI (флаг isBreak):
+    /// менять коллекцию files прямо во время отрисовки нельзя — упадёт layout GUI.</summary>
+    bool DiscardFile(GitFile f)
     {
         string trimmed = f.Status.Trim();
         bool isNewFile = trimmed == "??" || trimmed.StartsWith("A");
@@ -577,7 +584,7 @@ public class GitCommitWindow : EditorWindow
             ? "Удалить новый файл безвозвратно?"
             : "Отменить незакоммиченные изменения файла?";
         if (!EditorUtility.DisplayDialog("Git Discard", action + "\n" + f.Path, "Discard", "Отмена"))
-            return;
+            return false;
 
         // checkout HEAD сбрасывает и индекс, и рабочую копию к последнему коммиту.
         // ?? — clean (файл не в индексе); A — rm -f (файл уже в индексе, clean его не тронет)
@@ -591,10 +598,8 @@ public class GitCommitWindow : EditorWindow
         string output;
         if (GitExtension.RunGit(arguments,
             isNewFile ? "git discard (remove new)" : "git discard (checkout)", out output))
-        {
-            AssetDatabase.Refresh();
-            Refresh();
-        }
+            return true;
+        return false;
     }
 
     /// <summary>Цвета статусов: M — оранжевый, ?? и A — голубой (новые файлы), D — красный, R — зелёный, U — коричневый.
@@ -679,6 +684,9 @@ public class GitCommitWindow : EditorWindow
         }
 
         scroll = EditorGUILayout.BeginScrollView(scroll);
+        // Флаг отложенного обновления (правка пользователя): после Discard нельзя вызывать
+        // Refresh() внутри цикла отрисовки — список files изменится во время layout GUI.
+        bool isBreak = false;
         foreach (var f in files)
         {
             EditorGUILayout.BeginHorizontal();
@@ -693,9 +701,11 @@ public class GitCommitWindow : EditorWindow
             if (!f.Status.Contains("U") && (f.Status.Contains("M") || f.Status.Contains("D") || f.Status.Contains("R") || f.Status == "??" || f.Status.Trim().StartsWith("A")))
             {
                 if (GUILayout.Button("Discard", GUILayout.Width(64)))
-                    DiscardFile(f);
+                    isBreak = DiscardFile(f);
             }
             EditorGUILayout.EndHorizontal();
+            if (isBreak)
+                break;
         }
         EditorGUILayout.EndScrollView();
 
@@ -722,5 +732,13 @@ public class GitCommitWindow : EditorWindow
             Commit();
 
         GUI.enabled = true;
+
+        // Отложенное обновление после Discard: конец OnGUI — безопасное место
+        // для перечитывания статуса и перезагрузки ассетов
+        if (isBreak)
+        {
+            AssetDatabase.Refresh();
+            Refresh();
+        }
     }
 }
