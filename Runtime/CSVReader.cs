@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
+using UnityEngine.UIElements;
 
 [System.Serializable]
 public class CSVReader
@@ -109,6 +110,11 @@ public class CSVReader
                 }
             }
             collumns = columns.ToArray();
+        }
+
+        public Row(Collumn[] columns)
+        {
+            collumns = columns;
         }
 
         public void AddColumn(string value)
