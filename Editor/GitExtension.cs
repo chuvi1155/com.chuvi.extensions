@@ -385,33 +385,22 @@ public class GitExtension : EditorWindow
         }
     }
 
-    /// <summary>Корень git-репозитория; при неудаче — текущая директория проекта.</summary>
+    /// <summary>Корень git-репозитория для команд. Ищем .git от папки проекта вверх до корня диска
+    /// и берём САМЫЙ ВЕРХНИЙ найденный: если в самом проекте есть вложенный .git, команды и статус
+    /// должны охватывать и корень проекта (Packages, ProjectSettings), и родительские папки Assets.
+    /// При неудаче — текущая директория проекта.</summary>
     public static string GetGitRoot()
     {
-        try
+        string found = null;
+        var dir = new DirectoryInfo(Directory.GetCurrentDirectory());
+        while (dir != null)
         {
-            var psi = new ProcessStartInfo
-            {
-                FileName = "git",
-                Arguments = "rev-parse --show-toplevel",
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                CreateNoWindow = true,
-                StandardOutputEncoding = Encoding.UTF8,
-                StandardErrorEncoding = Encoding.UTF8,
-                WorkingDirectory = Directory.GetCurrentDirectory()
-            };
-            using (var process = Process.Start(psi))
-            {
-                string stdOut = process.StandardOutput.ReadToEnd();
-                process.WaitForExit(10000);
-                if (process.ExitCode == 0 && !string.IsNullOrWhiteSpace(stdOut))
-                    return stdOut.Trim();
-            }
+            var gitPath = Path.Combine(dir.FullName, ".git");
+            if (Directory.Exists(gitPath) || File.Exists(gitPath))
+                found = dir.FullName; // запоминаем, но продолжаем вверх — нужен самый верхний репозиторий
+            dir = dir.Parent;
         }
-        catch { }
-        return Directory.GetCurrentDirectory();
+        return found ?? Directory.GetCurrentDirectory();
     }
 
     /// <summary>Кавычка аргумента для командной строки Windows.</summary>
@@ -462,6 +451,7 @@ public class GitExtension : EditorWindow
         {
             EditorGUILayout.HelpBox("TortoiseGit не найден — используется встроенный режим (git из PATH).\nCommit откроет окно с выбором файлов и вводом комментария.", MessageType.Info);
         }
+        EditorGUILayout.LabelField("Репозиторий: " + GetGitRoot(), EditorStyles.miniLabel);
         if (EditorSceneManager.GetActiveScene().isDirty)
         {
             GUI.enabled = false;
@@ -670,6 +660,8 @@ public class GitCommitWindow : EditorWindow
 
     void OnGUI()
     {
+        EditorGUILayout.LabelField("Репозиторий: " + GitExtension.GetGitRoot(), EditorStyles.miniLabel);
+
         EditorGUILayout.BeginHorizontal();
         if (GUILayout.Button("Refresh", GUILayout.Width(80))) Refresh();
         if (GUILayout.Button("Select all", GUILayout.Width(90)))
